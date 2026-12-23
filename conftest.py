@@ -1,7 +1,7 @@
 """
 Shared fixtures.
 
-Unit tests run the real smolagents CodeAgent and real git. Only the LLM is
+Unit tests run the real smolagents agent and real git. Only the LLM is
 replaced, by a ScriptedModel, so no test makes a paid API call. The e2e tests
 also use the real LiteLLMModel, against a local server.
 """
@@ -11,12 +11,13 @@ from types import SimpleNamespace
 
 import pytest
 from smolagents import ChatMessage, CodeAgent, LiteLLMModel, MessageRole, Model
+from smolagents.models import ChatMessageToolCall, ChatMessageToolCallFunction
 
 import agent
 
 
 class ScriptedModel(Model):
-    """Plays back code snippets as the model's successive steps."""
+    """Plays back tool calls, as (name, arguments) pairs, as the model's successive steps."""
 
     def __init__(self, *steps):
         super().__init__(model_id="scripted")
@@ -25,8 +26,17 @@ class ScriptedModel(Model):
 
     def generate(self, messages, **kwargs):
         self.prompts.append(str([m.content for m in messages]))
-        code = self.steps.pop(0)
-        return ChatMessage(role=MessageRole.ASSISTANT, content=f"<code>\n{code}\n</code>")
+        name, arguments = self.steps.pop(0)
+        call = ChatMessageToolCall(
+            id=f"call_{len(self.prompts)}",
+            type="function",
+            function=ChatMessageToolCallFunction(name=name, arguments=arguments),
+        )
+        return ChatMessage(role=MessageRole.ASSISTANT, content="", tool_calls=[call])
+
+
+def final(answer):
+    return ("final_answer", {"answer": answer})
 
 
 def git(cwd, *args):

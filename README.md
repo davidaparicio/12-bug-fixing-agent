@@ -58,6 +58,19 @@ The response contains a summary and the branch that was pushed (`null` if nothin
 }
 ```
 
+Errors are returned as `{"error": "..."}`:
+
+| Status | Meaning |
+|---|---|
+| 400 | The body isn't valid JSON, or `query` is missing |
+| 401 | The token is missing or wrong |
+| 409 | The checkout has uncommitted changes, or an interrupted run left it on its branch |
+| 413 | The body is larger than 1 MB |
+| 500 | The agent failed: the server log has the details |
+| 503 | `API_TOKEN` is not set on the server |
+
+`GET /health` returns `{"status": "ok"}` and needs no token.
+
 The server listens on `127.0.0.1:5000`. Set `API_HOST` to listen on another address.
 Requests are processed one at a time, because they all edit the same checkout.
 
@@ -75,12 +88,13 @@ then goes back to the original branch. Merging is up to you.
   Protect important branches on the remote as well.
 - File tools only reach files inside `CODEBASE_PATH`, and never `.git`.
 - Git hooks are disabled for the agent's git commands, so pre-commit checks do not run.
-- The model's Python code runs in smolagents' local executor, which is not a security sandbox.
-  Run the agent in a container before exposing it to people you don't trust.
+- The model can only call the tools in `agent.py`: it cannot run its own code or shell commands.
+- Files in the codebase, including any secrets in them, can be sent to the model provider.
+- Pushing a branch can start your CI, which then runs code the agent changed. Limit what CI can access on `bugfix-agent/` branches.
 
 ## Technical Details
 
-- Built with smolagents from HuggingFace
+- Built with smolagents' `ToolCallingAgent` from HuggingFace, so `MODEL_ID` must support tool calling
 - Uses LiteLLM for model access
 - Git operations handled through subprocess, relying on a user being authenticated on the system
 

@@ -5,6 +5,7 @@ from unittest.mock import patch
 import pytest
 
 import api
+from agent import CodebaseNotReadyError
 
 AUTH = {"Authorization": "Bearer test-token"}
 
@@ -30,18 +31,66 @@ class TestRunEndpoint:
         assert resp.get_json() == {"result": "ok", "branch": "bugfix-agent/x"}
         run_agent.assert_called_once_with("fix bug", "details")
 
-    def test_context_is_optional(self, client):
-        resp = client.post("/api/run", json={"query": "do something"}, headers=AUTH)
+    @pytest.mark.parametrize("body", [{"query": "x"}, {"query": "x", "context": None}])
+    def test_context_is_optional(self, client, run_agent, body):
+        resp = client.post("/api/run", json=body, headers=AUTH)
 
         assert resp.status_code == 200
+        run_agent.assert_called_once_with("x", "")
 
-    @pytest.mark.parametrize("body", [{}, {"context": "no query here"}])
-    def test_missing_query_returns_400(self, client, run_agent, body):
+    @pytest.mark.parametrize(
+        "body",
+        [{}, {"context": "no query here"}, {"query": 5}, {"query": "x", "context": 5}, ["x"], "x", None],
+    )
+    def test_invalid_body_returns_400(self, client, run_agent, body):
         resp = client.post("/api/run", json=body, headers=AUTH)
 
         assert resp.status_code == 400
         assert "error" in resp.get_json()
         run_agent.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "content_type, data",
+        [("application/json", "not json"), ("application/x-www-form-urlencoded", '{"query": "x"}')],
+    )
+    def test_unreadable_body_returns_400(self, client, run_agent, content_type, data):
+        resp = client.post("/api/run", data=data, content_type=content_type, headers=AUTH)
+
+        assert resp.status_code == 400
+        assert "Content-Type: application/json" in resp.get_json()["error"]
+        run_agent.assert_not_called()
+
+    def test_too_large_body_returns_413(self, client, run_agent):
+        resp = client.post("/api/run", json={"query": "x" * 1024 * 1024}, headers=AUTH)
+
+        assert resp.status_code == 413
+        assert "error" in resp.get_json()
+        run_agent.assert_not_called()
+
+    def test_agent_failure_is_hidden_from_the_caller_and_logged(self, client, run_agent, caplog):
+        run_agent.side_effect = RuntimeError("private detail")
+
+        resp = client.post("/api/run", json={"query": "x"}, headers=AUTH)
+
+        assert resp.status_code == 500
+        assert "private detail" not in resp.get_json()["error"]
+        assert "private detail" in caplog.text
+
+    def test_checkout_problem_is_explained_to_the_caller(self, client, run_agent):
+        run_agent.side_effect = CodebaseNotReadyError("uncommitted changes")
+
+        resp = client.post("/api/run", json={"query": "x"}, headers=AUTH)
+
+        assert resp.status_code == 409
+        assert resp.get_json() == {"error": "uncommitted changes"}
+
+
+class TestHealth:
+    def test_needs_no_token(self, client):
+        resp = client.get("/health")
+
+        assert resp.status_code == 200
+        assert resp.get_json() == {"status": "ok"}
 
 
 class TestAuthentication:
