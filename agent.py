@@ -1,16 +1,53 @@
 from dotenv import load_dotenv
 from typing import List
 from smolagents import CodeAgent, LiteLLMModel, tool
+from pathlib import Path
 import subprocess
+import threading
 import os
 
 load_dotenv()
 
-model = LiteLLMModel(
-    model_id=os.getenv("MODEL_ID"),
-    api_key=os.getenv("API_KEY"),
-    temperature=0,
-)
+GIT_TIMEOUT_SECONDS = 120
+
+# All runs edit, commit and push the same checkout, so only one may be active.
+_run_lock = threading.Lock()
+
+def _codebase_root() -> Path:
+    codebase_path = os.getenv("CODEBASE_PATH")
+    if not codebase_path:
+        raise RuntimeError("CODEBASE_PATH is not set")
+    return Path(codebase_path).resolve(strict=True)
+
+def _resolve_in_codebase(file_path: str) -> Path:
+    """
+    Resolves a path (relative paths start at the codebase root) and rejects
+    anything outside the codebase or inside a .git directory: git config and
+    hooks can run arbitrary commands.
+    """
+    root = _codebase_root()
+    resolved = (root / file_path).resolve()
+    if not resolved.is_relative_to(root):
+        raise PermissionError(f"Path is outside the codebase: {file_path}")
+    # Case-insensitive because .GIT is .git on macOS and Windows.
+    if any(part.lower() == ".git" for part in resolved.relative_to(root).parts):
+        raise PermissionError(f"Access to git internals is not allowed: {file_path}")
+    return resolved
+
+def _git(*args: str) -> str:
+    # Hooks are disabled because they can live in (or call) files the agent edits.
+    result = subprocess.run(
+        ["git", "-c", f"core.hooksPath={os.devnull}", *args],
+        cwd=_codebase_root(),
+        env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=GIT_TIMEOUT_SECONDS,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"git {args[0]} failed: {result.stderr or result.stdout}")
+    return result.stdout
 
 @tool
 def get_codebase() -> str:
@@ -39,22 +76,19 @@ def pull_code() -> str:
     Pulls the latest code from the remote repository.
     """
 
-    result = subprocess.check_output(f"cd {os.getenv('CODEBASE_PATH', '')} && git pull", shell=True)
-    return result.decode('utf-8')
+    return _git("pull")
 
 @tool
 def commit_code(commit_message: str) -> str:
     """
-    Commits the latest code to the remote repository.
+    Commits all current changes locally. Use push_code to send them to the remote repository.
 
     Args:
         commit_message (str): The commit message.
     """
 
-    safe_msg = commit_message.replace("'", "\\'")
-    result = subprocess.check_output(f"cd {os.getenv('CODEBASE_PATH', '')} && git add . && git commit -am '{safe_msg}'", shell=True)
-
-    return result.decode('utf-8')
+    _git("add", ".")
+    return _git("commit", "-m", commit_message)
 
 @tool
 def push_code() -> str:
@@ -62,8 +96,7 @@ def push_code() -> str:
     Pushes the latest code to the remote repository.
     """
 
-    result = subprocess.check_output(f"cd {os.getenv('CODEBASE_PATH', '')} && git push", shell=True)
-    return result.decode('utf-8')
+    return _git("push")
 
 @tool
 def get_file_contents(file_path: str) -> str:
@@ -77,7 +110,7 @@ def get_file_contents(file_path: str) -> str:
         str: The contents of the file.
     """
 
-    with open(file_path, 'r') as file:
+    with open(_resolve_in_codebase(file_path), 'r') as file:
         return file.read()
 
 @tool
@@ -93,7 +126,7 @@ def write_file(file_path: str, content: str) -> str:
         str: The path to the file.
     """
 
-    with open(file_path, 'w') as file:
+    with open(_resolve_in_codebase(file_path), 'w') as file:
         file.write(content)
     return file_path
 
@@ -117,17 +150,7 @@ def list_all_files() -> List[str]:
 
     return file_list
 
-agent = CodeAgent(tools=[
-    pull_code,
-    list_all_files,
-    write_file,
-    get_file_contents,
-    # commit_code,
-    # push_code,
-],
-model=model)
-
-agent.prompt_templates["system_prompt"] = agent.prompt_templates["system_prompt"] + """
+INSTRUCTIONS = """
 You are a bug fixing agent.
 Your role is to help non-technical users fix functional bugs and typos.
 Always pull latest code first.
@@ -141,8 +164,35 @@ After you've made the changes, check the files to make sure they are correct.
 
 Final answer: return JSON in the format { "result": "" }."""
 
+def build_model():
+    return LiteLLMModel(
+        model_id=os.getenv("MODEL_ID"),
+        api_key=os.getenv("API_KEY"),
+    )
+
+def build_agent():
+    agent = CodeAgent(
+        tools=[
+            pull_code,
+            list_all_files,
+            write_file,
+            get_file_contents,
+            commit_code,
+            push_code,
+        ],
+        model=build_model(),
+    )
+    agent.prompt_templates["system_prompt"] += INSTRUCTIONS
+    return agent
+
+def _run(task):
+    # A new agent per run: agents keep their conversation in memory, so sharing
+    # one would leak a request's messages into another.
+    with _run_lock:
+        return build_agent().run(task)
+
 def run_agent(query, context):
-    return agent.run(f"""
+    return _run(f"""
 Web application context:
 ---
 {context}
@@ -154,4 +204,4 @@ User query that is describing the required changes:
 
 if __name__ == "__main__":
     import sys
-    agent.run(" ".join(sys.argv[1:]))
+    _run(" ".join(sys.argv[1:]))
