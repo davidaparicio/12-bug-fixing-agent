@@ -8,23 +8,27 @@ This POC was created as part of the [Dust](https://dust.tt/) AI Agents Hackathon
 
 - Uses LLM to analyze and fix code issues
 - Git integration: every request is committed and pushed to its own branch, ready for review
-- File management capabilities (read/write)
+- Reads, edits and creates files, only inside the codebase
 - REST API for integration with other applications
 
 ## Setup
 
+You need Python 3.11 or later, and git.
+
 1. Clone the repository
 2. Install dependencies:
    ```
-   pip install -r requirements.txt
+   pip install -r requirements.txt -c constraints.txt
    ```
-3. Create a `.env` file with the following variables:
+   `constraints.txt` pins every indirect dependency to a tested version.
+3. Copy `.env.example` to `.env` and fill it in:
    ```
-   MODEL_ID=your_model_name
+   MODEL_ID=anthropic/claude-sonnet-5-6
    API_KEY=your_api_key
    CODEBASE_PATH=/path/to/codebase
    API_TOKEN=a_long_random_secret
    ```
+   `MODEL_ID` is a [LiteLLM model name](https://docs.litellm.ai/docs/providers), for a model that supports tool calling.
    `CODEBASE_PATH` must be a git checkout with a remote to pull from and push to.
    `API_TOKEN` is only needed for the API server. You can generate one with
    `python -c "import secrets; print(secrets.token_urlsafe(32))"`.
@@ -36,13 +40,15 @@ This POC was created as part of the [Dust](https://dust.tt/) AI Agents Hackathon
 python agent.py "fix the button click handler in main.js"
 ```
 
+It prints the agent's steps, then a summary and the branch that was pushed.
+
 ### As an API server:
 ```
 python api.py
 ```
 
 Then send POST requests to `/api/run` with the headers `Authorization: Bearer <API_TOKEN>` and
-`Content-Type: application/json`, and a JSON body:
+`Content-Type: application/json`, and a JSON body (`context` is optional):
 ```json
 {
   "query": "fix the button click handler in main.js",
@@ -62,7 +68,7 @@ Errors are returned as `{"error": "..."}`:
 
 | Status | Meaning |
 |---|---|
-| 400 | The body isn't valid JSON, or `query` is missing |
+| 400 | The body isn't a valid JSON object, `query` is missing, or a value isn't text |
 | 401 | The token is missing or wrong |
 | 409 | The checkout has uncommitted changes, or an interrupted run left it on its branch |
 | 413 | The body is larger than 1 MB |
@@ -94,7 +100,7 @@ then goes back to the original branch. Merging is up to you.
 
 ## Technical Details
 
-- Built with smolagents' `ToolCallingAgent` from HuggingFace, so `MODEL_ID` must support tool calling
+- Built with smolagents' `ToolCallingAgent` from HuggingFace
 - Uses LiteLLM for model access
 - Git operations handled through subprocess, relying on a user being authenticated on the system
 
@@ -105,7 +111,7 @@ The project has a two-tier test suite that never calls paid LLM APIs.
 ### Install test dependencies
 
 ```
-pip install -r requirements-dev.txt
+pip install -r requirements-dev.txt -c constraints.txt
 ```
 
 ### Unit tests (default)
@@ -135,6 +141,16 @@ pytest -m "e2e or ollama or lmstudio"
 ```
 
 The Ollama and LM Studio tests auto-skip when the server is not reachable.
+
+GitHub Actions runs the unit and mock-server tests on every pull request.
+
+### Updating dependencies
+
+Change the versions in `requirements.txt`, then refresh the pinned ones with [uv](https://docs.astral.sh/uv/):
+
+```bash
+uv pip compile requirements-dev.txt --universal --python-version 3.11 --upgrade -o constraints.txt
+```
 
 ## Next steps
 

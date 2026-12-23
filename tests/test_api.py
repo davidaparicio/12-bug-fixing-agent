@@ -1,5 +1,6 @@
 """Tests for the HTTP layer in api.py, with run_agent mocked."""
 
+import runpy
 from unittest.mock import patch
 
 import pytest
@@ -83,6 +84,26 @@ class TestRunEndpoint:
 
         assert resp.status_code == 409
         assert resp.get_json() == {"error": "uncommitted changes"}
+
+
+class TestServer:
+    def start(self):
+        with patch("flask.Flask.run") as run:
+            runpy.run_path(api.__file__, run_name="__main__")
+        return run.call_args.kwargs
+
+    def test_is_local_and_not_in_debug_mode_by_default(self, monkeypatch):
+        monkeypatch.delenv("API_HOST", raising=False)
+
+        options = self.start()
+
+        assert options["host"] == "127.0.0.1"
+        assert not options.get("debug")
+
+    def test_host_can_be_changed(self, monkeypatch):
+        monkeypatch.setenv("API_HOST", "0.0.0.0")
+
+        assert self.start()["host"] == "0.0.0.0"
 
 
 class TestHealth:
