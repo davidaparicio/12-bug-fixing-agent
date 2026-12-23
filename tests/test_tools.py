@@ -68,25 +68,14 @@ class TestGetCodebase:
 # ---------------------------------------------------------------------------
 
 class TestGitTools:
-    def test_pull_fetches_remote_changes(self, repo, tmp_path):
-        other = tmp_path / "other"
-        git(tmp_path, "clone", "-q", str(repo.remote), str(other))
-        (other / "new.txt").write_text("from a colleague")
-        git(other, "add", ".")
-        git(other, "commit", "-q", "-m", "colleague's change")
-        git(other, "push", "-q")
-
-        agent.pull_code()
-
-        assert (repo.work / "new.txt").read_text() == "from a colleague"
-
-    def test_push_updates_remote(self, repo):
+    def test_push_creates_the_branch_on_the_remote(self, repo):
+        git(repo.work, "switch", "-q", "-c", "topic")
         (repo.work / "app.py").write_text("new")
         agent.commit_code("update")
 
-        agent.push_code()
+        assert agent.push_code() == "Pushed to branch topic"
 
-        assert git(repo.remote, "show", "main:app.py") == "new"
+        assert git(repo.remote, "show", "topic:app.py") == "new"
 
     def test_push_does_not_overwrite_remote_history(self, repo):
         (repo.work / "app.py").write_text("pushed")
@@ -96,7 +85,7 @@ class TestGitTools:
         (repo.work / "app.py").write_text("diverged")
         agent.commit_code("diverged")
 
-        with pytest.raises(RuntimeError, match="git push failed"):
+        with pytest.raises(RuntimeError, match="(?s)push failed.*rejected"):
             agent.push_code()
 
         assert git(repo.remote, "show", "main:app.py") == "pushed"
@@ -143,7 +132,7 @@ class TestGitTools:
             monkeypatch.setenv("CODEBASE_PATH", value)
 
         with pytest.raises(RuntimeError, match="CODEBASE_PATH is not set"):
-            agent.pull_code()
+            agent.commit_code("message")
 
 
 # ---------------------------------------------------------------------------

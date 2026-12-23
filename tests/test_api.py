@@ -11,7 +11,7 @@ AUTH = {"Authorization": "Bearer test-token"}
 
 @pytest.fixture()
 def run_agent():
-    with patch("api.run_agent", return_value={"result": "ok"}) as mock:
+    with patch("api.run_agent", return_value={"result": "ok", "branch": "bugfix-agent/x"}) as mock:
         yield mock
 
 
@@ -27,7 +27,7 @@ class TestRunEndpoint:
         )
 
         assert resp.status_code == 200
-        assert resp.get_json() == {"result": "ok"}
+        assert resp.get_json() == {"result": "ok", "branch": "bugfix-agent/x"}
         run_agent.assert_called_once_with("fix bug", "details")
 
     def test_context_is_optional(self, client):

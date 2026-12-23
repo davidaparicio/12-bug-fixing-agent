@@ -62,7 +62,7 @@ def script_model(monkeypatch):
 
 @pytest.fixture()
 def repo(monkeypatch, tmp_path):
-    """A codebase cloned from a local bare remote, in a path with a space."""
+    """A codebase on main, tracking a local bare remote, in a path with a space."""
     remote = tmp_path / "remote.git"
     work = tmp_path / "my codebase"
     git(tmp_path, "init", "-q", "--bare", "-b", "main", str(remote))
