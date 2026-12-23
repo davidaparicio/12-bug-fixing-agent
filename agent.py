@@ -93,27 +93,6 @@ def _run_branch():
             _git("branch", "-d", branch)
 
 @tool
-def get_codebase() -> str:
-    """
-    Gets the whole codebase in order to analyze the request.
-    """
-
-    import os
-
-    codebase_content = ""
-    for root, dirs, files in os.walk(os.getenv("CODEBASE_PATH", "")):
-        files = [f for f in files if not f[0] == '.']
-        dirs[:] = [d for d in dirs if not d[0] == '.']
-
-        for file in files:
-            with open(os.path.join(root, file), 'r') as f:
-                codebase_content += f"Filename: {os.path.join(root, file)}\n"
-                codebase_content += f.read()
-                codebase_content += "\n\n"
-
-    return codebase_content
-
-@tool
 def commit_code(commit_message: str) -> str:
     """
     Commits all current changes locally. Use push_code to send them to the remote repository.
@@ -178,7 +157,7 @@ def replace_in_file(file_path: str, old_text: str, new_text: str) -> str:
 @tool
 def write_file(file_path: str, content: str) -> str:
     """
-    Writes content to a file.
+    Writes content to a file, creating it and its folders if needed.
 
     Args:
         file_path (str): The path to the file.
@@ -188,7 +167,9 @@ def write_file(file_path: str, content: str) -> str:
         str: The path to the file.
     """
 
-    with open(_resolve_in_codebase(file_path), 'w') as file:
+    path = _resolve_in_codebase(file_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, 'w') as file:
         file.write(content)
     return file_path
 
@@ -279,17 +260,22 @@ def _run(task):
             result = build_agent().run(task)
         return {"result": result, "branch": _pushed_branch}
 
-def run_agent(query, context):
-    return _run(f"""
+def run_agent(query, context=None):
+    context_block = f"""
 Web application context:
 ---
 {context}
 ---
+""" if context else ""
 
+    return _run(f"""{context_block}
 User query that is describing the required changes:
 {query}
 """)
 
 if __name__ == "__main__":
     import sys
-    print(_run(" ".join(sys.argv[1:])))
+    query = " ".join(sys.argv[1:]).strip()
+    if not query:
+        sys.exit('Usage: python agent.py "describe the change"')
+    print(run_agent(query))

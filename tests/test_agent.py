@@ -1,6 +1,7 @@
 """Tests for building and running the agent, with only the LLM scripted."""
 
 import json
+import runpy
 import threading
 from unittest.mock import patch
 
@@ -73,6 +74,20 @@ class TestRunAgent:
         assert "bug fixing agent" in model.prompts[0]
         assert "change color to blue" in model.prompts[0]
         assert "CSS file" in model.prompts[0]
+
+    def test_leaves_out_missing_context(self, repo, script_model):
+        model = script_model(final("done"))
+
+        agent.run_agent("fix it")
+
+        assert "Web application context" not in model.prompts[0]
+        assert "None" not in model.prompts[0].split("New task:")[-1]
+
+    def test_command_line_requires_a_query(self, monkeypatch):
+        monkeypatch.setattr("sys.argv", ["agent.py"])
+
+        with pytest.raises(SystemExit, match="Usage"):
+            runpy.run_path(agent.__file__, run_name="__main__")
 
     def test_pushes_fix_to_its_own_branch(self, repo, script_model):
         script_model(FIX, COMMIT, PUSH, final("fixed"))

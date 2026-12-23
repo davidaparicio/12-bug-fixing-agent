@@ -9,61 +9,6 @@ from conftest import git
 
 
 # ---------------------------------------------------------------------------
-# get_codebase
-# ---------------------------------------------------------------------------
-
-class TestGetCodebase:
-    def test_returns_file_contents(self, monkeypatch, tmp_path):
-        monkeypatch.setenv("CODEBASE_PATH", str(tmp_path))
-        (tmp_path / "hello.py").write_text("print('hello')")
-
-        result = agent.get_codebase()
-
-        assert "hello.py" in result
-        assert "print('hello')" in result
-
-    def test_skips_hidden_files(self, monkeypatch, tmp_path):
-        monkeypatch.setenv("CODEBASE_PATH", str(tmp_path))
-        (tmp_path / ".secret").write_text("hidden")
-        (tmp_path / "visible.txt").write_text("shown")
-
-        result = agent.get_codebase()
-
-        assert ".secret" not in result
-        assert "visible.txt" in result
-
-    def test_skips_hidden_directories(self, monkeypatch, tmp_path):
-        monkeypatch.setenv("CODEBASE_PATH", str(tmp_path))
-        hidden_dir = tmp_path / ".git"
-        hidden_dir.mkdir()
-        (hidden_dir / "config").write_text("git config")
-        (tmp_path / "main.py").write_text("code")
-
-        result = agent.get_codebase()
-
-        assert "git config" not in result
-        assert "main.py" in result
-
-    def test_empty_codebase(self, monkeypatch, tmp_path):
-        monkeypatch.setenv("CODEBASE_PATH", str(tmp_path))
-
-        result = agent.get_codebase()
-
-        assert result == ""
-
-    def test_nested_files(self, monkeypatch, tmp_path):
-        monkeypatch.setenv("CODEBASE_PATH", str(tmp_path))
-        sub = tmp_path / "src"
-        sub.mkdir()
-        (sub / "app.py").write_text("flask app")
-
-        result = agent.get_codebase()
-
-        assert "app.py" in result
-        assert "flask app" in result
-
-
-# ---------------------------------------------------------------------------
 # git tools
 # ---------------------------------------------------------------------------
 
@@ -158,6 +103,11 @@ class TestFileTools:
         agent.write_file("output.txt", "new")
         assert f.read_text() == "new"
 
+    def test_write_creates_missing_folders(self, tmp_path):
+        agent.write_file("new/folder/a.txt", "x")
+
+        assert (tmp_path / "new" / "folder" / "a.txt").read_text() == "x"
+
     def test_binary_file_has_a_clear_error(self, tmp_path):
         (tmp_path / "logo.png").write_bytes(b"\x89PNG\xff\xfe")
 
@@ -213,6 +163,12 @@ class TestFileConfinement:
 
         assert (tmp_path / "secret").read_text() == "secret"
         assert (tmp_path / "code-secrets" / "secret").read_text() == "secret"
+
+    def test_creates_no_folders_outside(self, outside_path, tmp_path):
+        with pytest.raises(PermissionError, match="outside the codebase"):
+            agent.write_file(outside_path.replace("secret", "new/file"), "x")
+
+        assert not list(tmp_path.rglob("new"))
 
     @pytest.mark.parametrize("path", [".git/config", "./x/../.git/config", ".GIT/config", "alias/config"])
     def test_rejects_git_internals(self, repo, path):
