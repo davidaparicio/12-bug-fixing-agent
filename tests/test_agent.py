@@ -1,11 +1,8 @@
 """Tests for building and running the agent, with only the LLM scripted."""
 
 import threading
-from pathlib import Path
 
 import pytest
-from dotenv import dotenv_values
-from litellm import get_optional_params
 
 import agent
 from conftest import ScriptedModel, git
@@ -18,14 +15,9 @@ class TestModel:
         assert model.model_id == "fake-provider/fake-model"
         assert model.api_key == "sk-fake-test-key"
 
-    def test_example_model_accepts_our_parameters(self):
-        """LiteLLM raises if the documented model rejects a parameter we send."""
-        env_file = Path(agent.__file__).with_name(".env.example")
-        provider, model_name = dotenv_values(env_file)["MODEL_ID"].split("/")
-
-        get_optional_params(
-            model=model_name, custom_llm_provider=provider, **agent.build_model().kwargs
-        )
+    def test_sends_no_sampling_parameters(self):
+        """Current Claude models reject requests that set them."""
+        assert not {"temperature", "top_p", "top_k"} & agent.build_model().kwargs.keys()
 
 
 def branches(cwd):

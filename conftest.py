@@ -1,15 +1,16 @@
 """
 Shared fixtures.
 
-Tests run the real smolagents CodeAgent and real git. Only the LLM is replaced,
-by a ScriptedModel, so no test makes a paid API call.
+Unit tests run the real smolagents CodeAgent and real git. Only the LLM is
+replaced, by a ScriptedModel, so no test makes a paid API call. The e2e tests
+also use the real LiteLLMModel, against a local server.
 """
 
 import subprocess
 from types import SimpleNamespace
 
 import pytest
-from smolagents import ChatMessage, MessageRole, Model
+from smolagents import ChatMessage, CodeAgent, LiteLLMModel, MessageRole, Model
 
 import agent
 
@@ -74,3 +75,15 @@ def repo(monkeypatch, tmp_path):
     git(work, "push", "-q", "-u", "origin", "main")
     monkeypatch.setenv("CODEBASE_PATH", str(work))
     return SimpleNamespace(work=work, remote=remote)
+
+
+@pytest.fixture()
+def real_litellm_model_class():
+    """The LiteLLMModel class used by the e2e tests."""
+    return LiteLLMModel
+
+
+@pytest.fixture()
+def real_code_agent_class():
+    """The CodeAgent class used by the e2e tests."""
+    return CodeAgent

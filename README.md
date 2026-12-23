@@ -84,6 +84,44 @@ then goes back to the original branch. Merging is up to you.
 - Uses LiteLLM for model access
 - Git operations handled through subprocess, relying on a user being authenticated on the system
 
+## Testing
+
+The project has a two-tier test suite that never calls paid LLM APIs.
+
+### Install test dependencies
+
+```
+pip install -r requirements-dev.txt
+```
+
+### Unit tests (default)
+
+```bash
+pytest
+```
+
+Runs the real agent on temporary git repositories, with only the LLM scripted — no network, no GPU, no API key needed.
+
+### E2E / integration tests
+
+These exercise the real `smolagents → LiteLLM → HTTP` pipeline against a local server.
+
+```bash
+# Mock OpenAI-compatible server (spun up in-process, no GPU needed)
+pytest -m e2e
+
+# Real Ollama (requires: ollama serve + ollama pull smollm2:135m)
+pytest -m ollama
+
+# Real LM Studio (requires: LM Studio running on port 1234)
+pytest -m lmstudio
+
+# All integration tests at once
+pytest -m "e2e or ollama or lmstudio"
+```
+
+The Ollama and LM Studio tests auto-skip when the server is not reachable.
+
 ## Next steps
 
 In order to improve the agent's capabilities for medium and large code base, we would need to have some kind of codebase embedding and RAG.
