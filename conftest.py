@@ -1,111 +1,89 @@
 """
-Root conftest: patches LiteLLMModel so that importing agent.py never hits a
-real LLM provider.  The patch is function-scoped and skipped for tests
-marked ``e2e``, so end-to-end tests can use the real smolagents stack.
+Shared fixtures.
+
+Unit tests run the real smolagents CodeAgent and real git. Only the LLM is
+replaced, by a ScriptedModel, so no test makes a paid API call. The e2e tests
+also use the real LiteLLMModel, against a local server.
 """
 
-import sys
-from unittest.mock import MagicMock, patch
+import subprocess
+from types import SimpleNamespace
 
 import pytest
+from smolagents import ChatMessage, CodeAgent, LiteLLMModel, MessageRole, Model
 
-# ---------------------------------------------------------------------------
-# Save real classes before anything patches them
-# ---------------------------------------------------------------------------
-
-from smolagents import LiteLLMModel as _RealLiteLLMModel
-from smolagents import CodeAgent as _RealCodeAgent
+import agent
 
 
-# ---------------------------------------------------------------------------
-# Fake LiteLLMModel that records calls instead of reaching the network
-# ---------------------------------------------------------------------------
+class ScriptedModel(Model):
+    """Plays back code snippets as the model's successive steps."""
 
-class FakeLiteLLMModel:
-    """Drop-in replacement for smolagents.LiteLLMModel.
+    def __init__(self, *steps):
+        super().__init__(model_id="scripted")
+        self.steps = list(steps)
+        self.prompts: list[str] = []
 
-    * Accepts the same constructor kwargs so module-level instantiation works.
-    * Exposes a ``calls`` list for assertions.
-    """
-
-    def __init__(self, *args, **kwargs):
-        self.model_id = kwargs.get("model_id", "fake-model")
-        self.api_key = kwargs.get("api_key", "fake-key")
-        self.kwargs = kwargs
-        self.calls: list[dict] = []
-
-    def __call__(self, messages, **kwargs):
-        self.calls.append({"messages": messages, **kwargs})
-        return MagicMock(content='{"result": "mocked response"}')
+    def generate(self, messages, **kwargs):
+        self.prompts.append(str([m.content for m in messages]))
+        code = self.steps.pop(0)
+        return ChatMessage(role=MessageRole.ASSISTANT, content=f"<code>\n{code}\n</code>")
 
 
-# ---------------------------------------------------------------------------
-# Fake CodeAgent — avoids the real orchestration loop entirely
-# ---------------------------------------------------------------------------
-
-class FakeCodeAgent:
-    """Drop-in replacement for smolagents.CodeAgent.
-
-    ``run()`` returns a canned JSON string so callers that parse the output
-    still work.
-    """
-
-    def __init__(self, *args, **kwargs):
-        self.tools = kwargs.get("tools", [])
-        self.model = kwargs.get("model")
-        self.prompt_templates = {"system_prompt": ""}
-        self.run_calls: list[dict] = []
-
-    def run(self, task, **kwargs):
-        self.run_calls.append({"task": task, **kwargs})
-        return '{"result": "mocked agent response"}'
-
-
-# ---------------------------------------------------------------------------
-# Function-scoped patches — skipped for tests marked "e2e"
-# ---------------------------------------------------------------------------
-
-@pytest.fixture(autouse=True)
-def _mock_litellm(request):
-    """Patch smolagents classes so ``import agent`` never touches LiteLLM.
-
-    Skipped for tests marked ``e2e`` — those use the real classes.
-    """
-    if "e2e" in {m.name for m in request.node.iter_markers()}:
-        yield
-        return
-
-    with patch("smolagents.LiteLLMModel", FakeLiteLLMModel), \
-         patch("smolagents.CodeAgent", FakeCodeAgent):
-        for mod_name in list(sys.modules):
-            if mod_name in ("agent", "api"):
-                del sys.modules[mod_name]
-        yield
-
-    for mod_name in list(sys.modules):
-        if mod_name in ("agent", "api"):
-            del sys.modules[mod_name]
+def git(cwd, *args):
+    return subprocess.run(
+        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True
+    ).stdout
 
 
 @pytest.fixture(autouse=True)
-def _set_env(monkeypatch):
-    """Provide safe default env vars for every test."""
+def _set_env(monkeypatch, tmp_path):
+    """Isolate every test from the developer's .env, git config and API keys."""
     monkeypatch.setenv("MODEL_ID", "fake-provider/fake-model")
     monkeypatch.setenv("API_KEY", "sk-fake-test-key")
-    monkeypatch.setenv("CODEBASE_PATH", "/tmp/test-codebase")
+    monkeypatch.setenv("API_TOKEN", "test-token")
+    monkeypatch.setenv("CODEBASE_PATH", str(tmp_path))
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+    monkeypatch.setenv("GIT_CONFIG_SYSTEM", "/dev/null")
+    for role in ("AUTHOR", "COMMITTER"):
+        monkeypatch.setenv(f"GIT_{role}_NAME", "Test")
+        monkeypatch.setenv(f"GIT_{role}_EMAIL", "test@example.com")
 
 
-# ---------------------------------------------------------------------------
-# Fixtures that expose the real (unpatched) classes for E2E tests
-# ---------------------------------------------------------------------------
+@pytest.fixture()
+def script_model(monkeypatch):
+    """Make the agent use a ScriptedModel that plays the given steps."""
+
+    def _script(*steps):
+        model = ScriptedModel(*steps)
+        monkeypatch.setattr(agent, "build_model", lambda: model)
+        return model
+
+    return _script
+
+
+@pytest.fixture()
+def repo(monkeypatch, tmp_path):
+    """A codebase on main, tracking a local bare remote, in a path with a space."""
+    remote = tmp_path / "remote.git"
+    work = tmp_path / "my codebase"
+    git(tmp_path, "init", "-q", "--bare", "-b", "main", str(remote))
+    git(tmp_path, "init", "-q", "-b", "main", str(work))
+    git(work, "remote", "add", "origin", str(remote))
+    (work / "app.py").write_text("print('helo')\n")
+    git(work, "add", ".")
+    git(work, "commit", "-q", "-m", "initial")
+    git(work, "push", "-q", "-u", "origin", "main")
+    monkeypatch.setenv("CODEBASE_PATH", str(work))
+    return SimpleNamespace(work=work, remote=remote)
+
 
 @pytest.fixture()
 def real_litellm_model_class():
-    """Return the real LiteLLMModel class, bypassing any mock."""
-    return _RealLiteLLMModel
+    """The LiteLLMModel class used by the e2e tests."""
+    return LiteLLMModel
 
 
 @pytest.fixture()
 def real_code_agent_class():
-    """Return the real CodeAgent class, bypassing any mock."""
-    return _RealCodeAgent
+    """The CodeAgent class used by the e2e tests."""
+    return CodeAgent

@@ -1,72 +1,78 @@
-"""Tests for the Flask API in api.py.
+"""Tests for the HTTP layer in api.py, with run_agent mocked."""
 
-The ``run_agent`` function is patched so these tests exercise only the HTTP
-layer — no LLM calls are made.
-"""
-
-import json
 from unittest.mock import patch
 
 import pytest
 
+import api
+
+AUTH = {"Authorization": "Bearer test-token"}
+
 
 @pytest.fixture()
-def client():
-    """Create a Flask test client with run_agent mocked."""
-    with patch("api.run_agent", return_value='{"result": "ok"}'):
-        from api import app
-        app.config["TESTING"] = True
-        with app.test_client() as c:
-            yield c
+def run_agent():
+    with patch("api.run_agent", return_value={"result": "ok", "branch": "bugfix-agent/x"}) as mock:
+        yield mock
+
+
+@pytest.fixture()
+def client(run_agent):
+    return api.app.test_client()
 
 
 class TestRunEndpoint:
-    def test_success(self, client):
+    def test_success(self, client, run_agent):
         resp = client.post(
-            "/api/run",
-            data=json.dumps({"query": "fix bug", "context": "details"}),
-            content_type="application/json",
+            "/api/run", json={"query": "fix bug", "context": "details"}, headers=AUTH
         )
 
         assert resp.status_code == 200
-        data = resp.get_json()
-        assert data == '{"result": "ok"}'
-
-    def test_missing_query_returns_400(self, client):
-        resp = client.post(
-            "/api/run",
-            data=json.dumps({"context": "no query here"}),
-            content_type="application/json",
-        )
-
-        assert resp.status_code == 400
-        data = resp.get_json()
-        assert "error" in data
-
-    def test_empty_body_returns_400(self, client):
-        resp = client.post(
-            "/api/run",
-            data=json.dumps({}),
-            content_type="application/json",
-        )
-
-        assert resp.status_code == 400
+        assert resp.get_json() == {"result": "ok", "branch": "bugfix-agent/x"}
+        run_agent.assert_called_once_with("fix bug", "details")
 
     def test_context_is_optional(self, client):
-        resp = client.post(
-            "/api/run",
-            data=json.dumps({"query": "do something"}),
-            content_type="application/json",
-        )
+        resp = client.post("/api/run", json={"query": "do something"}, headers=AUTH)
 
         assert resp.status_code == 200
 
-    @patch("api.run_agent", return_value='{"result": "custom"}')
-    def test_returns_agent_result(self, mock_run, client):
+    @pytest.mark.parametrize("body", [{}, {"context": "no query here"}])
+    def test_missing_query_returns_400(self, client, run_agent, body):
+        resp = client.post("/api/run", json=body, headers=AUTH)
+
+        assert resp.status_code == 400
+        assert "error" in resp.get_json()
+        run_agent.assert_not_called()
+
+
+class TestAuthentication:
+    @pytest.mark.parametrize(
+        "headers",
+        [
+            {},
+            {"Authorization": "Bearer wrong"},
+            {"Authorization": "Bearer "},
+            {"Authorization": "test-token"},
+            {"Authorization": "Bearer t\u00e9st"},
+        ],
+    )
+    def test_rejects_bad_token(self, client, run_agent, headers):
+        resp = client.post("/api/run", json={"query": "x"}, headers=headers)
+
+        assert resp.status_code == 401
+        run_agent.assert_not_called()
+
+    @pytest.mark.parametrize("token", [None, ""])
+    def test_refuses_to_serve_without_configured_token(
+        self, client, run_agent, monkeypatch, token
+    ):
+        if token is None:
+            monkeypatch.delenv("API_TOKEN")
+        else:
+            monkeypatch.setenv("API_TOKEN", token)
+
         resp = client.post(
-            "/api/run",
-            data=json.dumps({"query": "task", "context": "ctx"}),
-            content_type="application/json",
+            "/api/run", json={"query": "x"}, headers={"Authorization": "Bearer "}
         )
 
-        assert resp.status_code == 200
+        assert resp.status_code == 503
+        run_agent.assert_not_called()

@@ -7,7 +7,7 @@ This POC was created as part of the [Dust](https://dust.tt/) AI Agents Hackathon
 ## Features
 
 - Uses LLM to analyze and fix code issues
-- Git integration for pulling, committing, and pushing changes
+- Git integration: every request is committed and pushed to its own branch, ready for review
 - File management capabilities (read/write)
 - REST API for integration with other applications
 
@@ -23,7 +23,11 @@ This POC was created as part of the [Dust](https://dust.tt/) AI Agents Hackathon
    MODEL_ID=your_model_name
    API_KEY=your_api_key
    CODEBASE_PATH=/path/to/codebase
+   API_TOKEN=a_long_random_secret
    ```
+   `CODEBASE_PATH` must be a git checkout with a remote to pull from and push to.
+   `API_TOKEN` is only needed for the API server. You can generate one with
+   `python -c "import secrets; print(secrets.token_urlsafe(32))"`.
 
 ## Usage
 
@@ -37,13 +41,42 @@ python agent.py "fix the button click handler in main.js"
 python api.py
 ```
 
-Then send POST requests to `/api/run` with JSON body:
+Then send POST requests to `/api/run` with the headers `Authorization: Bearer <API_TOKEN>` and
+`Content-Type: application/json`, and a JSON body:
 ```json
 {
   "query": "fix the button click handler in main.js",
   "context": "additional context about the application"
 }
 ```
+
+The response contains a summary and the branch that was pushed (`null` if nothing was pushed):
+```json
+{
+  "result": "Fixed the click handler in main.js",
+  "branch": "bugfix-agent/20250418-110925-a1b2c3"
+}
+```
+
+The server listens on `127.0.0.1:5000`. Set `API_HOST` to listen on another address.
+Requests are processed one at a time, because they all edit the same checkout.
+
+## Branches
+
+Each run pulls the branch checked out in `CODEBASE_PATH`, creates a `bugfix-agent/...` branch from it,
+then goes back to the original branch. Merging is up to you.
+
+- Use a dedicated clone: a run refuses to start if there are uncommitted changes.
+- If a run stops before committing, its changes are committed to its branch in the local checkout only.
+
+## Security
+
+- The agent never pushes to your base branch, but it uses your git credentials.
+  Protect important branches on the remote as well.
+- File tools only reach files inside `CODEBASE_PATH`, and never `.git`.
+- Git hooks are disabled for the agent's git commands, so pre-commit checks do not run.
+- The model's Python code runs in smolagents' local executor, which is not a security sandbox.
+  Run the agent in a container before exposing it to people you don't trust.
 
 ## Technical Details
 
@@ -67,7 +100,7 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-Runs 25 fast tests with LiteLLM and CodeAgent fully mocked — no network, no GPU, no API key needed.
+Runs the real agent on temporary git repositories, with only the LLM scripted — no network, no GPU, no API key needed.
 
 ### E2E / integration tests
 
