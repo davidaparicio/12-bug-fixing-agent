@@ -1,6 +1,6 @@
 from dotenv import load_dotenv
 from typing import List
-from smolagents import CodeAgent, LiteLLMModel, tool
+from smolagents import LiteLLMModel, ToolCallingAgent, tool
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -13,12 +13,18 @@ load_dotenv()
 
 GIT_TIMEOUT_SECONDS = 120
 BRANCH_PREFIX = "bugfix-agent/"
+MAX_LISTED_FILES = 5000
+# Each step is a single tool call, so a fix across several files needs many.
+MAX_STEPS = 50
 
 # All runs edit, commit and push the same checkout, so only one may be active.
 _run_lock = threading.Lock()
 
 # Branch pushed by the active run, if any. Protected by _run_lock.
 _pushed_branch = None
+
+class CodebaseNotReadyError(RuntimeError):
+    """The checkout needs manual attention before a run can start."""
 
 def _codebase_root() -> Path:
     codebase_path = os.getenv("CODEBASE_PATH")
@@ -67,10 +73,10 @@ def _run_branch():
     """
     base = _current_branch()
     if base.startswith(BRANCH_PREFIX):
-        raise RuntimeError(f"The codebase is still on {base}, from an interrupted run. Check out the base branch first.")
+        raise CodebaseNotReadyError(f"The codebase is still on {base}, from an interrupted run. Check out the base branch first.")
     # Otherwise they would end up in the agent's commit.
     if _git("status", "--porcelain"):
-        raise RuntimeError("The codebase has uncommitted changes. Commit or stash them first.")
+        raise CodebaseNotReadyError("The codebase has uncommitted changes. Commit or stash them first.")
     _git("pull", "--ff-only")
 
     branch = f"{BRANCH_PREFIX}{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(3)}"
@@ -144,7 +150,30 @@ def get_file_contents(file_path: str) -> str:
     """
 
     with open(_resolve_in_codebase(file_path), 'r') as file:
-        return file.read()
+        try:
+            return file.read()
+        except UnicodeDecodeError:
+            raise ValueError(f"{file_path} is a binary file and cannot be read as text") from None
+
+@tool
+def replace_in_file(file_path: str, old_text: str, new_text: str) -> str:
+    """
+    Replaces one piece of text in a file and leaves the rest untouched. Prefer it to write_file for existing files.
+
+    Args:
+        file_path (str): The path to the file.
+        old_text (str): The exact text to replace. It must appear exactly once in the file, so include enough surrounding lines.
+        new_text (str): The text to put in its place.
+
+    Returns:
+        str: The path to the file.
+    """
+
+    content = get_file_contents(file_path)
+    count = content.count(old_text) if old_text else 0
+    if count != 1:
+        raise ValueError(f"old_text must appear exactly once in {file_path}, but it appears {count} times")
+    return write_file(file_path, content.replace(old_text, new_text))
 
 @tool
 def write_file(file_path: str, content: str) -> str:
@@ -166,7 +195,7 @@ def write_file(file_path: str, content: str) -> str:
 @tool
 def list_all_files() -> List[str]:
     """
-    Lists all files.
+    Lists all files. Very long lists are cut short, and the last item says so.
 
     Returns:
         List[str]: A list of file paths.
@@ -179,6 +208,8 @@ def list_all_files() -> List[str]:
         subdirs[:] = [d for d in subdirs if not d[0] == '.']
 
         for name in files:
+            if len(file_list) == MAX_LISTED_FILES:
+                return file_list + [f"(list cut short after {MAX_LISTED_FILES} files)"]
             file_list.append(os.path.join(path, name))
 
     return file_list
@@ -190,29 +221,50 @@ You start from the latest code, on a new branch created for this request.
 Always commit and push the code at the end as a last action. A person will review it before it is merged.
 
 Your main task is to make changes to the codebase.
-`replace` python method must always have the third parameter set to 1.
 You can change multiple parts of the codebase.
 
 After you've made the changes, check the files to make sure they are correct.
 
 Final answer: a short summary of what you changed, in plain language."""
 
+class SequentialToolModel(LiteLLMModel):
+    """
+    Makes the model call one tool at a time. smolagents runs simultaneous calls
+    in parallel threads, so a commit could run before, or despite the failure
+    of, the edit it depends on.
+    """
+
+    def generate(self, messages, tools_to_call_from=None, **kwargs):
+        # Only with tools: APIs reject these settings on requests without any.
+        if tools_to_call_from:
+            kwargs.update(
+                tool_choice="auto",  # the default, "required", is rejected by current Claude models
+                parallel_tool_calls=False,
+                drop_params=True,  # some providers, such as Ollama, have no parallel_tool_calls
+            )
+        message = super().generate(messages, tools_to_call_from=tools_to_call_from, **kwargs)
+        if message.tool_calls:
+            message.tool_calls = message.tool_calls[:1]
+        return message
+
 def build_model():
-    return LiteLLMModel(
+    return SequentialToolModel(
         model_id=os.getenv("MODEL_ID"),
         api_key=os.getenv("API_KEY"),
     )
 
 def build_agent():
-    agent = CodeAgent(
+    agent = ToolCallingAgent(
         tools=[
             list_all_files,
-            write_file,
             get_file_contents,
+            replace_in_file,
+            write_file,
             commit_code,
             push_code,
         ],
         model=build_model(),
+        max_steps=MAX_STEPS,
     )
     agent.prompt_templates["system_prompt"] += INSTRUCTIONS
     return agent

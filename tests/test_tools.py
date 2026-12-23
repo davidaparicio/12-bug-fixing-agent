@@ -136,7 +136,7 @@ class TestGitTools:
 
 
 # ---------------------------------------------------------------------------
-# get_file_contents / write_file
+# get_file_contents / write_file / replace_in_file
 # ---------------------------------------------------------------------------
 
 class TestFileTools:
@@ -157,6 +157,28 @@ class TestFileTools:
         assert f.read_text() == "old"
         agent.write_file("output.txt", "new")
         assert f.read_text() == "new"
+
+    def test_binary_file_has_a_clear_error(self, tmp_path):
+        (tmp_path / "logo.png").write_bytes(b"\x89PNG\xff\xfe")
+
+        with pytest.raises(ValueError, match="logo.png is a binary file"):
+            agent.get_file_contents("logo.png")
+
+    def test_replace_changes_only_the_given_text(self, tmp_path):
+        (tmp_path / "a.py").write_text("one\ntwo\nthree\n")
+
+        agent.replace_in_file("a.py", "two", "2")
+
+        assert (tmp_path / "a.py").read_text() == "one\n2\nthree\n"
+
+    @pytest.mark.parametrize("old_text, count", [("x", 2), ("missing", 0), ("", 0)])
+    def test_replace_requires_a_single_match(self, tmp_path, old_text, count):
+        (tmp_path / "a.py").write_text("x = x")
+
+        with pytest.raises(ValueError, match=f"appears {count} times"):
+            agent.replace_in_file("a.py", old_text, "y")
+
+        assert (tmp_path / "a.py").read_text() == "x = x"
 
     def test_similar_names_to_git_are_allowed(self, tmp_path):
         agent.write_file(".gitignore", "*.pyc")
@@ -233,6 +255,18 @@ class TestListAllFiles:
         basenames = [os.path.basename(p) for p in result]
         assert ".hidden" not in basenames
         assert "visible.py" in basenames
+
+    def test_long_lists_are_cut_short_visibly(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(agent, "MAX_LISTED_FILES", 2)
+        for name in ("a", "b"):
+            (tmp_path / name).write_text("")
+        assert len(agent.list_all_files()) == 2
+
+        (tmp_path / "c").write_text("")
+
+        result = agent.list_all_files()
+        assert len(result) == 3
+        assert result[-1] == "(list cut short after 2 files)"
 
     def test_empty_directory(self, monkeypatch, tmp_path):
         monkeypatch.setenv("CODEBASE_PATH", str(tmp_path))
